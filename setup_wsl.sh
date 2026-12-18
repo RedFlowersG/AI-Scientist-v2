@@ -20,17 +20,17 @@ sudo apt-get install -y python3 python3-venv python3-pip git curl ca-certificate
 
 # --- 2. 定位/准备代码目录 ---
 REPO="$HOME/AI-Scientist-v2"
-if [ ! -d "$REPO/.git" ]; then
+if [ ! -d "$REPO/ai_scientist" ]; then
   # 优先用 Windows 侧预置在 /root 的副本（不依赖 GitHub 网络）
   for cand in /root/AI-Scientist-v2 /opt/AI-Scientist-v2; do
-    if [ -d "$cand/.git" ]; then
+    if [ -d "$cand/ai_scientist" ]; then
       echo "[2/4] 从本地预置副本复制: $cand -> $REPO"
       cp -r "$cand" "$REPO" 2>/dev/null || sudo cp -r "$cand" "$REPO"
       break
     fi
   done
 fi
-if [ ! -d "$REPO/.git" ]; then
+if [ ! -d "$REPO/ai_scientist" ]; then
   echo "[2/4] 克隆仓库到 $REPO ..."
   git clone https://github.com/RedFlowersG/AI-Scientist-v2.git "$REPO"
 fi
