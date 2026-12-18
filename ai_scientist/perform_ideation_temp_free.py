@@ -125,6 +125,35 @@ Results from your last action (if any):
 """
 
 
+def _parse_action_blocks(response_text: str):
+    """Extract (action, arguments_dict) pairs from an LLM response.
+
+    Handles responses where the model emits more than one ACTION/ARGUMENTS
+    block in a single message (e.g. it continues past a tool call and also
+    emits FinalizeIdea).
+    """
+    decoded = json.JSONDecoder()
+    blocks = []
+    for match in re.finditer(
+        r"ACTION\s*[:：]\s*\*{0,2}\s*([A-Za-z_][A-Za-z0-9_]*)", response_text
+    ):
+        action = match.group(1).strip()
+        tail = response_text[match.end():]
+        arg_marker = re.search(r"ARGUMENTS\s*[:：]\s*\*{0,2}", tail)
+        if not arg_marker:
+            continue
+        payload = tail[arg_marker.end():]
+        brace = payload.find("{")
+        if brace == -1:
+            continue
+        try:
+            arguments, _ = decoded.raw_decode(payload[brace:])
+        except json.JSONDecodeError:
+            continue
+        blocks.append((action, arguments))
+    return blocks
+
+
 def generate_temp_free_idea(
     idea_fname: str,
     client: Any,
@@ -180,63 +209,38 @@ def generate_temp_free_idea(
 
                 # Parse the LLM's response
                 try:
-                    # Use regular expressions to extract the components
-                    action_pattern = r"ACTION:\s*(.*?)\s*ARGUMENTS:"
-                    arguments_pattern = r"ARGUMENTS:\s*(.*?)(?:$|\nTHOUGHT:|\n$)"
-
-                    action_match = re.search(
-                        action_pattern, response_text, re.DOTALL | re.IGNORECASE
-                    )
-                    arguments_match = re.search(
-                        arguments_pattern, response_text, re.DOTALL | re.IGNORECASE
-                    )
-
-                    if not all([action_match, arguments_match]):
+                    parsed_actions = _parse_action_blocks(response_text)
+                    if not parsed_actions:
                         raise ValueError("Failed to parse the LLM response.")
 
-                    action = action_match.group(1).strip()
-                    arguments_text = arguments_match.group(1).strip()
+                    # Some models emit the tool call and a FinalizeIdea block in
+                    # the same message; prefer the FinalizeIdea when present.
+                    finalize_blocks = [
+                        (a, args) for a, args in parsed_actions if a == "FinalizeIdea"
+                    ]
+                    if finalize_blocks:
+                        _, arguments_json = finalize_blocks[-1]
+                        idea = arguments_json.get("idea")
+                        if not idea:
+                            raise ValueError("Missing 'idea' in arguments.")
+                        idea_str_archive.append(json.dumps(idea))
+                        print(f"Proposal finalized: {idea}")
+                        idea_finalized = True
+                        break
+
+                    action, arguments_json = parsed_actions[0]
                     print(f"Action: {action}")
-                    print(f"Arguments: {arguments_text}")
+                    print(
+                        f"Arguments: {json.dumps(arguments_json, ensure_ascii=False)}"
+                    )
 
-                    # If arguments are wrapped in ```json blocks, extract the content
-                    if arguments_text.startswith("```json"):
-                        arguments_text = re.search(
-                            r"```json\s*(.*?)\s*```", arguments_text, re.DOTALL
-                        ).group(1)
-
-                    # Process the action and arguments
                     if action in tools_dict:
-                        # It's a tool we have defined
                         tool = tools_dict[action]
-                        # Parse arguments
                         try:
-                            arguments_json = json.loads(arguments_text)
-                        except json.JSONDecodeError:
-                            raise ValueError(f"Invalid arguments JSON for {action}.")
-
-                        # Use the tool
-                        try:
-                            # Assuming the arguments match the parameters of the tool
                             result = tool.use_tool(**arguments_json)
                             last_tool_results = result
                         except Exception as e:
                             last_tool_results = f"Error using tool {action}: {str(e)}"
-                    elif action == "FinalizeIdea":
-                        # Parse arguments
-                        try:
-                            arguments_json = json.loads(arguments_text)
-                            idea = arguments_json.get("idea")
-                            if not idea:
-                                raise ValueError("Missing 'idea' in arguments.")
-
-                            # Append the idea to the archive
-                            idea_str_archive.append(json.dumps(idea))
-                            print(f"Proposal finalized: {idea}")
-                            idea_finalized = True
-                            break
-                        except json.JSONDecodeError:
-                            raise ValueError("Invalid arguments JSON for FinalizeIdea.")
                     else:
                         print(
                             "Invalid action. Please specify one of the available tools."
